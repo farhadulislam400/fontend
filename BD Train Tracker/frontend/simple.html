@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BD Train Tracker</title>
+<style>
+ body{font-family:sans-serif;max-width:640px;margin:16px auto;padding:0 12px}
+ input,select,button,textarea{padding:8px;margin:4px 0;width:100%;box-sizing:border-box}
+ button{background:#0a6;color:#fff;border:0;border-radius:6px;cursor:pointer}
+ .card{border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0}
+ .click{cursor:pointer}
+ table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}
+ h3{margin-top:20px}
+</style>
+</head>
+<body>
+<h2>🚆 BD Train Tracker</h2>
+<div id="bar"></div>
+<div id="app"></div>
+
+<script>
+const API = location.protocol === 'file:' ? 'http://localhost:3000/api' : '/api';
+let stations = [], trains = [];
+const $ = id => document.getElementById(id);
+
+const me = () => {
+  try { return JSON.parse(atob(localStorage.token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); }
+  catch { return null; }
+};
+const H = () => ({ 'Content-Type':'application/json', Authorization:'Bearer ' + localStorage.token });
+const opts = (list, val, label) => list.map(x => `<option value="${x[val]}">${x[label]}</option>`).join('');
+
+async function init() {
+  stations = await (await fetch(API + '/stations')).json();
+  trains = (await (await fetch(API + '/trains')).json()).map(t => ({ ...t, label: t.name + ' (' + t.number + ')' }));
+  bar(); home();
+}
+
+function bar() {
+  const u = me();
+  $('bar').innerHTML = `<button onclick="home()">Search</button>` +
+    (u ? `<button onclick="panel()">Panel (${u.role})</button><button onclick="logout()">Logout</button>`
+       : `<button onclick="loginView()">Login / Register</button>`);
+}
+
+/* ---------- SEARCH ---------- */
+function home() {
+  $('app').innerHTML = `
+    <select id="from">${opts(stations,'code','name')}</select>
+    <select id="to">${opts(stations,'code','name')}</select>
+    <input type="date" id="date">
+    <button onclick="search()">Search</button>
+    <div id="results"></div><div id="details"></div>`;
+  $('from').value = 'DHA'; $('to').value = 'CTG';
+}
+
+async function search() {
+  const data = await (await fetch(`${API}/trains/search?from=${$('from').value}&to=${$('to').value}`)).json();
+  $('results').innerHTML = data.length
+    ? data.map(x => `<div class="card click" onclick="show(${x.id})">
+        <b>${x.name} (${x.number})</b><br>
+        Departure: ${x.departure_time.slice(0,5)} → Arrival: ${x.arrival_time.slice(0,5)}${x.next_day ? ' (next day)' : ''}<br>
+        Duration: ${x.duration} h${x.off_day ? ' &nbsp;|&nbsp; Weekly off: ' + x.off_day : ''}</div>`).join('')
+    : '<p>No train found</p>';
+  $('details').innerHTML = '';
+}
+
+async function show(id) {
+  const s = await (await fetch(`${API}/trains/${id}`)).json();
+  $('details').innerHTML = '<h3>Stops</h3><table><tr><th>Station</th><th>Arr</th><th>Dep</th><th>Platform</th></tr>' +
+    s.map(r => `<tr><td>${r.station}</td><td>${r.arrival_time ? r.arrival_time.slice(0,5) : '-'}</td><td>${r.departure_time ? r.departure_time.slice(0,5) : '-'}</td><td>${r.platform}</td></tr>`).join('') + '</table>';
+}
+
+/* ---------- LOGIN / REGISTER ---------- */
+function loginView() {
+  $('app').innerHTML = `
+    <h3>Login</h3>
+    <input id="le" placeholder="Email"><input id="lp" type="password" placeholder="Password">
+    <button onclick="login()">Login</button>
+    <h3>Register (Passenger)</h3>
+    <input id="rn" placeholder="Name"><input id="re" placeholder="Email"><input id="rp" type="password" placeholder="Password">
+    <button onclick="register()">Register</button>`;
+}
+
+async function login() {
+  const r = await fetch(API + '/login', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ email:$('le').value, password:$('lp').value }) });
+  const d = await r.json();
+  if (!r.ok) return alert(d.error);
+  localStorage.token = d.token; bar(); panel();
+}
+
+async function register() {
+  const r = await fetch(API + '/register', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ name:$('rn').value, email:$('re').value, password:$('rp').value }) });
+  const d = await r.json();
+  alert(d.message || d.error);
+}
+
+function logout() { localStorage.removeItem('token'); bar(); home(); }
+
+/* ---------- PANEL (all forms; the server checks the role and returns 403) ---------- */
+function panel() {
+  const u = me(); if (!u) return loginView();
+  $('app').innerHTML = `
+    <p>Logged in as: <b>${u.role}</b></p>
+
+    <h3>Station Master: Platform update</h3>
+    <select id="pt">${opts(trains,'id','label')}</select>
+    <select id="ps">${opts(stations,'id','name')}</select>
+    <input id="pn" placeholder="Platform no (e.g. 2)">
+    <button onclick="setPlatform()">Update platform</button>
+
+    <h3>Data Manager: Submit timetable</h3>
+    <select id="tt">${opts(trains,'id','label')}</select>
+    <p style="font-size:13px;color:#555">Stop list (JSON). station_id: see Station IDs from /api/stations. Example: Dhaka (id of DHA) to Chattogram.</p>
+    <textarea id="stops" rows="6">[
+ {"station_id":1,"stop_order":1,"arrival_time":null,"departure_time":"07:30"},
+ {"station_id":2,"stop_order":2,"arrival_time":"12:30","departure_time":null}
+]</textarea>
+    <button onclick="submitTT()">Submit for approval</button>
+
+    <h3>Admin: Pending timetables</h3>
+    <button onclick="loadPending()">Load pending</button>
+    <div id="pending"></div>
+    <button onclick="loadUsers()">Show users</button>
+    <div id="users"></div>`;
+}
+
+async function call(path, body) {
+  const r = await fetch(API + path, { method:'POST', headers:H(), body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json();
+  alert(r.ok ? (d.message || 'Done') : `Error ${r.status}: ${d.error}`);
+  return r.ok;
+}
+
+const setPlatform = () => call('/platform',
+  { train_id:+$('pt').value, station_id:+$('ps').value, platform_no:$('pn').value });
+
+const submitTT = () => {
+  try { call('/timetables', { train_id:+$('tt').value, stops:JSON.parse($('stops').value) }); }
+  catch { alert('JSON is not valid'); }
+};
+
+async function loadPending() {
+  const r = await fetch(API + '/admin/pending', { headers:H() });
+  const d = await r.json();
+  if (!r.ok) return alert(`Error ${r.status}: ${d.error}`);
+  $('pending').innerHTML = d.length ? d.map(x => `<div class="card">
+    #${x.id} ${x.name}<br>
+    <button onclick="decide(${x.id},'approve')">Approve</button>
+    <button style="background:#c33" onclick="decide(${x.id},'reject')">Reject</button></div>`).join('')
+    : '<p>No pending</p>';
+}
+
+async function decide(id, dec) {
+  if (await call(`/admin/timetables/${id}/${dec}`)) loadPending();
+}
+
+async function loadUsers() {
+  const r = await fetch(API + '/admin/users', { headers:H() });
+  const d = await r.json();
+  if (!r.ok) return alert(`Error ${r.status}: ${d.error}`);
+  $('users').innerHTML = '<table><tr><th>Name</th><th>Email</th><th>Role</th></tr>' +
+    d.map(u => `<tr><td>${u.name}</td><td>${u.email}</td><td>${u.role}</td></tr>`).join('') + '</table>';
+}
+
+init();
+</script>
+</body>
+</html>
